@@ -110,6 +110,7 @@ python signin.py doctor                    # 离线检查凭据格式与客户�
 3. 打开仓库 Actions 页，在「自动签到」上点 **Enable workflow**（fork 仓库的定时工作流默认是关的）；想立刻验证就点 **Run workflow**。
 4. 云端用的是明文 token，等同于账号登录态：仓库建议设为 **Private**，导出文件切勿提交（`.gitignore` 已挡 `*-plaintext.json` 等）。
 5. 公开仓库连续 60 天没有提交，GitHub 会自动停用定时工作流，重新 Enable 即可。
+6. 明文 token 有有效期（`export` 的凭据里有 `expiresAt`），过期后 Actions 会报 `AUTH_REJECTED`，重新导出并把 Secret 更新成新内容即可——云端每次都由 Secret 还原凭据，不会把刷新后的 token 写回。
 
 > 定时触发由 GitHub 排队，实际执行时间可能比 cron 晚几分钟到几十分钟；签到接口幂等（已签返回 ALREADY），不会重复领取。
 
