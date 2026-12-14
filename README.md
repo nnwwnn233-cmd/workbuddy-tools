@@ -91,6 +91,28 @@ python signin.py status                    # 仅查询签到状态
 python signin.py doctor                    # 离线检查凭据格式与客户端解密能力
 ```
 
+### 3. 云端托管（GitHub Actions，电脑关机也能签到）
+
+仓库自带工作流 `.github/workflows/auto-signin.yml`：GitHub 的定时任务在云端跑 `python signin.py auto`（UTC 每 4 小时一次，含北京时间 00:05），不需要本机常驻。
+
+1. 在本机导出**明文凭据**（云端没有桌面客户端，无法解密 `.info` 信封）：
+
+   ```bash
+   # 单账号（只有客户端当前登录这一份）
+   python signin.py export current --plaintext --output work-plain.json
+   # 多账号（先把各账号 bind 进 accounts/）
+   python signin.py export-all --plaintext --output workbuddy-accounts-bundle.json
+   ```
+
+2. 把导出文件的**全部内容**粘到 GitHub 仓库 Settings → Secrets and variables → Actions → New repository secret：
+   - 单账号：名称 `WORKBUDDY_AUTH_PLAINTEXT`
+   - 多账号：名称 `WORKBUDDY_ACCOUNTS_BUNDLE`
+3. 打开仓库 Actions 页，在「自动签到」上点 **Enable workflow**（fork 仓库的定时工作流默认是关的）；想立刻验证就点 **Run workflow**。
+4. 云端用的是明文 token，等同于账号登录态：仓库建议设为 **Private**，导出文件切勿提交（`.gitignore` 已挡 `*-plaintext.json` 等）。
+5. 公开仓库连续 60 天没有提交，GitHub 会自动停用定时工作流，重新 Enable 即可。
+
+> 定时触发由 GitHub 排队，实际执行时间可能比 cron 晚几分钟到几十分钟；签到接口幂等（已签返回 ALREADY），不会重复领取。
+
 ---
 
 ## 凭据与安全说明

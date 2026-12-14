@@ -1,0 +1,49 @@
+name: 自动签到
+
+on:
+  schedule:
+    # crontab 是 UTC：UTC 0/4/8/12/16/20 点 05 分 = 北京时间 08:05、12:05、16:05、20:05、00:05、04:05
+    # 既覆盖跨天后的 00:05 签到，每 4 小时也兜底补签一次（接口幂等，已签返回 ALREADY）
+    - cron: "5 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbuddy-auto-signin
+  cancel-in-progress: false
+
+jobs:
+  signin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 准备凭据
+        env:
+          WORKBUDDY_AUTH_PLAINTEXT: ${{ secrets.WORKBUDDY_AUTH_PLAINTEXT }}
+          WORKBUDDY_ACCOUNTS_BUNDLE: ${{ secrets.WORKBUDDY_ACCOUNTS_BUNDLE }}
+        run: |
+          set -euo pipefail
+          mkdir -p .ci
+          if [ -n "${WORKBUDDY_ACCOUNTS_BUNDLE:-}" ]; then
+            printf '%s' "$WORKBUDDY_ACCOUNTS_BUNDLE" > .ci/bundle.json
+            chmod 600 .ci/bundle.json
+            python signin.py import-batch .ci/bundle.json --force
+          elif [ -n "${WORKBUDDY_AUTH_PLAINTEXT:-}" ]; then
+            printf '%s' "$WORKBUDDY_AUTH_PLAINTEXT" > .ci/work-plain.json
+            chmod 600 .ci/work-plain.json
+            echo "WORKBUDDY_AUTH_FILE=$PWD/.ci/work-plain.json" >> "$GITHUB_ENV"
+          else
+            echo "::error::缺少仓库 Secret：在 Settings → Secrets and variables → Actions 添加 WORKBUDDY_AUTH_PLAINTEXT（单账号）或 WORKBUDDY_ACCOUNTS_BUNDLE（多账号）" >&2
+            exit 1
+          fi
+      - name: 签到 + 成长中心
+        env:
+          PYTHONIOENCODING: utf-8
+          WORKBUDDY_BUDGET_SECONDS: '600'
+        run: python signin.py auto
