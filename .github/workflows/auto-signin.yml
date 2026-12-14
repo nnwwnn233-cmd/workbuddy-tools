@@ -45,5 +45,4 @@ jobs:
       - name: 签到 + 成长中心
         env:
           PYTHONIOENCODING: utf-8
-          WORKBUDDY_BUDGET_SECONDS: '600'
         run: python signin.py auto
