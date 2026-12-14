@@ -36,6 +36,16 @@ python floating_panel.py
 3. 如需添加新账号，点 **「登新号(保旧快照)」** 登录新号后再点 **「绑定当前账号」**。
 4. 之后即可随时在面板里 **一键切号**、**导入/导出凭据**，后台会按设定周期自动签到。
 
+没执行过 `signin.py bind` 也能自动签到：只要 WorkBuddy 客户端当前处于登录状态，面板就会用这份登录凭据跑 `signin.py auto`（与命令行行为一致）。
+
+无人值守建议打开开机自启（写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不需要管理员权限）：右键悬浮球 → **开机自启**，或命令行：
+
+```bash
+python floating_panel.py --autostart on      # 登录后自动运行悬浮球
+python floating_panel.py --autostart off     # 关闭
+python floating_panel.py --autostart status  # 查看状态
+```
+
 ### 2. 命令行用法（CLI）
 
 #### 多账号与客户端切号

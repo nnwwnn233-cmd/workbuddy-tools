@@ -274,6 +274,49 @@ def _save_config(cfg):
         pass
 
 
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "WorkBuddyToolsPanel"
+
+
+def _autostart_command():
+    """开机自启的命令行：优先用 start-panel.vbs（无黑框），否则退回 pythonw 直接跑面板。"""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    vbs = os.path.join(script_dir, "start-panel.vbs")
+    if os.path.isfile(vbs):
+        return 'wscript.exe "%s"' % vbs
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    exe = pythonw if os.path.isfile(pythonw) else sys.executable
+    return '"%s" "%s"' % (exe, os.path.abspath(__file__))
+
+
+def autostart_enabled():
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+            winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+        return True
+    except OSError:
+        return False
+
+
+def set_autostart(enabled):
+    """写入/删除 HKCU Run 项；只动当前用户，不需要管理员权限。"""
+    if sys.platform != "win32":
+        raise RuntimeError("开机自启仅支持 Windows")
+    import winreg
+    if enabled:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as key:
+            winreg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, _autostart_command())
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+    except FileNotFoundError:
+        pass
+
+
 def _capture_signin_main(argv):
     """在内存里调用 signin.main(argv) 并捕获 JSON 汇报，避免阻塞或写乱 stdout。"""
     buf = io.StringIO()
@@ -281,6 +324,8 @@ def _capture_signin_main(argv):
     try:
         sys.stdout = buf
         code = signin.main(argv)
+    except BaseException as e:
+        return 1, {"result": "ERROR", "report": "执行异常（%s: %s）" % (type(e).__name__, e)}
     finally:
         sys.stdout = old_stdout
     lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]
@@ -479,6 +524,9 @@ class FloatingOrbApp:
         self.orb_menu.add_command(label="全部签到 / 活跃", command=lambda: self.run_signin_async(None, action="daily-all"))
         self.orb_menu.add_command(label="仅执行今日活跃", command=lambda: self.run_signin_async(None, action="keepalive"))
         self.orb_menu.add_command(label="刷新全部状态与积分", command=lambda: self.action_refresh_credits(silent=False))
+        self.orb_menu.add_command(label="开机自启：关", command=self.toggle_autostart)
+        self._autostart_menu_index = self.orb_menu.index("end")
+        self._sync_autostart_menu()
         self.orb_menu.add_command(label="查看运行日志", command=self.show_logs_dialog)
         self.orb_menu.add_separator()
         self.orb_menu.add_command(label="退出悬浮球", command=self.on_close)
@@ -1234,6 +1282,23 @@ class FloatingOrbApp:
             self._show_toast(f"已开启定时活跃（每天 {hour:02d}:00）")
         else:
             self._show_toast("已关闭定时活跃")
+
+    def _sync_autostart_menu(self):
+        label = "开机自启：开" if autostart_enabled() else "开机自启：关"
+        try:
+            self.orb_menu.entryconfigure(self._autostart_menu_index, label=label)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def toggle_autostart(self):
+        want = not autostart_enabled()
+        try:
+            set_autostart(want)
+        except (OSError, RuntimeError) as e:
+            self._show_toast(f"设置开机自启失败：{e}")
+            return
+        self._sync_autostart_menu()
+        self._show_toast("已开启开机自启，登录后悬浮球自动运行" if want else "已关闭开机自启")
 
     def commit_interval_hours(self):
         raw = self.hours_var.get().strip()
@@ -2474,7 +2539,14 @@ class FloatingOrbApp:
         self.busy = True
         self.signin_all_btn.configure(state="disabled")
         self._log(hint)
-        threading.Thread(target=worker, daemon=True).start()
+
+        def guarded():
+            try:
+                worker()
+            except BaseException as e:
+                self.root.after(0, lambda: self._on_action_error("任务异常", "%s: %s" % (type(e).__name__, e)))
+
+        threading.Thread(target=guarded, daemon=True).start()
 
     def _on_action_done(self, report, toast=True):
         self.busy = False
@@ -2492,8 +2564,11 @@ class FloatingOrbApp:
         argv = [action] if not account_name else [action, "--account", account_name]
 
         def worker():
-            code, out = _capture_signin_main(argv)
-            report = out.get("report") or f"执行完成（code={code}）"
+            try:
+                code, out = _capture_signin_main(argv)
+                report = out.get("report") or f"执行完成（code={code}）"
+            except BaseException as e:
+                report = "执行异常（%s: %s）" % (type(e).__name__, e)
             self.root.after(0, lambda: self._on_action_done(f"[{trigger}] {report}", toast=not silent))
 
         if silent:
@@ -2507,11 +2582,28 @@ class FloatingOrbApp:
             hint = f"{trigger}{act_txt}中（{account_name or '全部账号'}）…"
             self._run_bg(hint, worker)
 
+    def _has_run_target(self):
+        """有绑定账号，或客户端当前有登录会话，都能被 signin.py auto 跑到。
+
+        没执行过 bind 时账号清单为空，但 signin.py 会回退到客户端当前登录凭据，
+        所以自动签到不该被"清单为空"挡住（旧行为是永远不触发）。
+        """
+        if self._accounts_cache:
+            return True
+        if (self._client_status or {}).get("logged_in"):
+            return True
+        try:
+            status = signin.current_client_status(edition=signin.EDITION_CN)
+        except Exception:
+            return False
+        self._client_status = status
+        return bool(status.get("logged_in"))
+
     def _tick_scheduler(self):
         self._sync_system_theme()
         now = datetime.now()
         hours = int(self.cfg.get("interval_hours", DEFAULT_AUTO_HOURS))
-        if not self.busy and self._accounts_cache:
+        if not self.busy and self._has_run_target():
             # 1. 自动签到（每 N 小时 + 跨天 00:05）
             if self.cfg.get("auto_signin", True):
                 if now.date() > self.last_midnight_date and (now.hour > 0 or now.minute >= 5):
@@ -2566,7 +2658,23 @@ class FloatingOrbApp:
         self.root.destroy()
 
 
+def _cli_autostart(argv):
+    """python floating_panel.py --autostart [on|off|status]"""
+    mode = (argv[1:2] or ["status"])[0].lower()
+    if mode == "status":
+        print("enabled" if autostart_enabled() else "disabled")
+        return 0
+    if mode not in ("on", "off"):
+        print("用法：python floating_panel.py --autostart [on|off|status]")
+        return 2
+    set_autostart(mode == "on")
+    print("enabled" if mode == "on" else "disabled")
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--autostart"]:
+        return _cli_autostart(sys.argv[1:])
     _enable_hidpi_awareness()
     lock = SingleInstanceLock()
     if not lock.acquire():
